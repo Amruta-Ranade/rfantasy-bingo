@@ -653,6 +653,11 @@ function renderCoverInto(container, url, opts = {}) {
   return img;
 }
 function candidatesFor(idx) { return pool.filter(b => (b.qualifies||[]).includes(idx)); }
+// Clear sub/re-read flags when the square they reference is unassigned
+function clearSquareFlags(squareIdx) {
+  if (substIdx === squareIdx) { substIdx = null; saveSubst(); }
+  if (rereadIdx === squareIdx) { rereadIdx = null; saveReread(); }
+}
 function assignedSquareOf(bookId) {
   const k = Object.keys(asgn).find(k => asgn[k].bookId === bookId);
   return k !== undefined ? parseInt(k) : -1;
@@ -1068,7 +1073,7 @@ function buildModal() {
         const btn = el('button','cand-assign'); btn.textContent = 'Assign';
         btn.onclick = () => {
           const prev = asgn[usedAt] || {};
-          delete asgn[usedAt];
+          clearSquareFlags(usedAt); delete asgn[usedAt];
           asgn[idx] = { bookId: b.id, status: prev.status || 'assigned', hm: prev.hm || false, rating: prev.rating || 0 };
           saveAsgn(); buildModal(); renderGrid();
         };
@@ -1095,7 +1100,7 @@ function buildModal() {
             b.coverUrl  = coverUrl;
             b.qualifies = qualifies;
             const at = assignedSquareOf(b.id);
-            if (at >= 0 && !b.qualifies.includes(at)) { delete asgn[at]; saveAsgn(); }
+            if (at >= 0 && !b.qualifies.includes(at)) { clearSquareFlags(at); delete asgn[at]; saveAsgn(); }
             savePool(); editingTagsBookId = null; buildModal(); renderGrid();
           },
           onDelete: () => {
@@ -1104,7 +1109,7 @@ function buildModal() {
               ? `Delete "${b.title}" entirely? It will also be unassigned from "${SQUARES[at].name}."`
               : `Delete "${b.title}" entirely?`;
             if (!confirm(msg)) return;
-            if (at >= 0) { delete asgn[at]; saveAsgn(); }
+            if (at >= 0) { clearSquareFlags(at); delete asgn[at]; saveAsgn(); }
             pool = pool.filter(x => x.id !== b.id);
             savePool(); editingTagsBookId = null; buildModal(); renderGrid();
           },
@@ -1121,7 +1126,7 @@ function buildModal() {
     const clearBtn = el('button','modal-btn-clear'); clearBtn.textContent = 'Clear square';
     clearBtn.onclick = () => {
       if (!confirm(`Clear "${book.title}" from this square?`)) return;
-      delete asgn[idx]; saveAsgn(); buildModal(); renderGrid();
+      clearSquareFlags(idx); delete asgn[idx]; saveAsgn(); buildModal(); renderGrid();
     };
     footer.appendChild(clearBtn);
     const editBtn = el('button','modal-btn-edit'); editBtn.textContent = 'Add another book';
@@ -1566,6 +1571,7 @@ document.getElementById('btn-export-json').onclick = exportData;
 document.getElementById('btn-import-json').onclick = importData;
 document.getElementById('btn-clear-board').onclick = () => {
   if (!confirm('Clear all square assignments? Your books will be kept.')) return;
+  substIdx = null; saveSubst(); rereadIdx = null; saveReread();
   asgn = {}; saveAsgn(); renderGrid();
 };
 
@@ -1871,7 +1877,7 @@ function buildAddSheet(sqIdx) {
       const existingAt = assignedSquareOf(entry.id);
       if (existingAt >= 0 && existingAt !== sqIdx) {
         const prev = asgn[existingAt];
-        delete asgn[existingAt];
+        clearSquareFlags(existingAt); delete asgn[existingAt];
         asgn[sqIdx] = { bookId: entry.id, status: prev.status, hm: prev.hm || false, rating: prev.rating || 0 };
       } else {
         asgn[sqIdx] = { bookId: entry.id, status: 'assigned', hm: false, rating: 0 };
@@ -2157,7 +2163,7 @@ function buildBookDetail() {
         e.stopPropagation();
         if (a.status === 'read' && !confirm(`Remove "${b.title}" from this square?`)) return;
         const listSt = tagList.scrollTop;
-        delete asgn[assignedAt]; saveAsgn();
+        clearSquareFlags(assignedAt); delete asgn[assignedAt]; saveAsgn();
         buildBookDetail();
         requestAnimationFrame(() => requestAnimationFrame(() => {
           const newList = document.querySelector('#book-modal .sq-tag-list');
@@ -2221,7 +2227,7 @@ function buildBookDetail() {
     if (!confirm(assignedAt >= 0
       ? `Delete "${b.title}" entirely? It will also be unassigned from "${SQUARES[assignedAt].name}".`
       : `Delete "${b.title}" entirely?`)) return;
-    if (assignedAt >= 0) { delete asgn[assignedAt]; saveAsgn(); }
+    if (assignedAt >= 0) { clearSquareFlags(assignedAt); delete asgn[assignedAt]; saveAsgn(); }
     pool = pool.filter(x => x.id !== b.id);
     savePool(); closeBookDetail(); renderGrid(); updateStats();
   };
