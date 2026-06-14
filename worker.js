@@ -45,7 +45,10 @@ export default {
 function pickAllowedOrigin(request) {
   const origin = request.headers.get('Origin');
   if (!origin) return ALLOWED_ORIGINS[0]; // no Origin header (image requests) — use default
-  return ALLOWED_ORIGINS.includes(origin) ? origin : null;
+  if (ALLOWED_ORIGINS.includes(origin)) return origin;
+  // Allow Cloudflare Pages preview deployments (branch/PR subdomains)
+  if (origin.endsWith('.rfantasy-bingo-2026.pages.dev')) return origin;
+  return null;
 }
 
 const HC_SEARCH_QUERY = `query Search($query: String!, $per_page: Int) { search(query: $query, query_type: "Book", per_page: $per_page) { results } }`;
