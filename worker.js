@@ -35,8 +35,9 @@ export default {
     if (origin === null) return new Response('Forbidden', { status: 403 });
     if (request.method === 'OPTIONS') return corsHeaders(null, 204, 'text/plain', 0, origin);
     if (request.method !== 'GET') return corsHeaders('Method not allowed', 405, 'text/plain', 0, origin);
-    if (url.pathname === '/search') return handleSearch(url, env, origin);
-    if (url.pathname === '/cover')  return handleCover(url, origin);
+    if (url.pathname === '/search')    return handleSearch(url, env, origin);
+    if (url.pathname === '/search-hc') return handleHardcoverSearch(url, env, origin);
+    if (url.pathname === '/cover')     return handleCover(url, origin);
     return corsHeaders('Not found', 404, 'text/plain', 0, origin);
   }
 };
@@ -47,17 +48,71 @@ function pickAllowedOrigin(request) {
   return ALLOWED_ORIGINS.includes(origin) ? origin : null;
 }
 
+const HC_SEARCH_QUERY = `query Search($query: String!, $per_page: Int) { search(query: $query, query_type: "Book", per_page: $per_page) { results } }`;
+
+async function handleHardcoverSearch(url, env, origin) {
+  const q = url.searchParams.get('q');
+  const n = Math.min(parseInt(url.searchParams.get('n') || '8'), 20);
+  if (!q) return corsHeaders('Missing q', 400, 'text/plain', 0, origin);
+
+  const cache = caches.default;
+  const cacheKey = new Request(`https://cache.internal/hc-search?q=${encodeURIComponent(q)}&n=${n}`);
+  const cached = await cache.match(cacheKey);
+  if (cached) {
+    const body = await cached.text();
+    return corsHeaders(body, 200, 'application/json', 3600, origin);
+  }
+
+  try {
+    const resp = await fetch('https://api.hardcover.app/v1/graphql', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${env.HC_KEY}`,
+      },
+      body: JSON.stringify({ query: HC_SEARCH_QUERY, variables: { query: q, per_page: n } }),
+    });
+    const data = await resp.json();
+    const hits = data?.data?.search?.results?.hits || [];
+    const hasResults = hits.length > 0;
+    const body = JSON.stringify({ hits });
+    if (hasResults) {
+      await cache.put(cacheKey, new Response(body, {
+        headers: { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=3600' },
+      }));
+    }
+    return corsHeaders(body, 200, 'application/json', hasResults ? 3600 : 0, origin);
+  } catch {
+    return corsHeaders('Hardcover search failed', 502, 'text/plain', 0, origin);
+  }
+}
+
 async function handleSearch(url, env, origin) {
   const q = url.searchParams.get('q');
   const n = Math.min(parseInt(url.searchParams.get('n') || '8'), 20);
   if (!q) return corsHeaders('Missing q', 400, 'text/plain', 0, origin);
+
+  const cache = caches.default;
+  const cacheKey = new Request(`https://cache.internal/search?q=${encodeURIComponent(q)}&n=${n}`);
+  const cached = await cache.match(cacheKey);
+  if (cached) {
+    const body = await cached.text();
+    return corsHeaders(body, 200, 'application/json', 3600, origin);
+  }
+
   try {
     const resp = await fetch(
       `https://www.googleapis.com/books/v1/volumes?key=${env.GB_KEY}&q=${encodeURIComponent(q + ' subject:fiction')}&maxResults=${n}&printType=books`
     );
     const data = await resp.json();
     const hasResults = Array.isArray(data.items) && data.items.length > 0;
-    return corsHeaders(JSON.stringify(data), 200, 'application/json', hasResults ? 3600 : 0, origin);
+    const body = JSON.stringify(data);
+    if (hasResults) {
+      await cache.put(cacheKey, new Response(body, {
+        headers: { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=3600' },
+      }));
+    }
+    return corsHeaders(body, 200, 'application/json', hasResults ? 3600 : 0, origin);
   } catch {
     return corsHeaders('Search failed', 502, 'text/plain', 0, origin);
   }

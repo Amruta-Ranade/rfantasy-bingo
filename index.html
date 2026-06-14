@@ -1166,6 +1166,7 @@ function showToast(msg, bg = '#3b6d11') {
 
 // ── Book search ───────────────────────────────────────────────────────────────
 function gbUrl(q, n=8) { return `${WORKER_URL}/search?q=${encodeURIComponent(q)}&n=${n}`; }
+function hcUrl(q, n=8) { return `${WORKER_URL}/search-hc?q=${encodeURIComponent(q)}&n=${n}`; }
 
 // Static nonfiction-filter constants — hoisted so they compile once, not per search call.
 // Only block on hard nonfiction signals — default allow so indie/self-pub fiction without
@@ -1211,9 +1212,9 @@ async function searchBooks(q) {
     return persistent[key].r;
   }
 
-  // Run both APIs in parallel so we never skip GB covers when OL returns coverless results
+  // Run all three APIs in parallel
   const withTimeout = (promise, ms) => Promise.race([promise, new Promise(resolve => setTimeout(() => resolve(null), ms))]);
-  const [olResult, gbResult] = await Promise.allSettled([
+  const [olResult, gbResult, hcResult] = await Promise.allSettled([
     withTimeout(
       fetch(`https://openlibrary.org/search.json?title=${encodeURIComponent(q)}&fields=title,author_name,cover_i,key,subject&limit=20`)
         .then(r => r.ok ? r.json() : null).catch(() => null),
@@ -1221,6 +1222,10 @@ async function searchBooks(q) {
     ),
     withTimeout(
       fetch(gbUrl(q)).then(r => r.ok ? r.json() : null).catch(() => null),
+      8000
+    ),
+    withTimeout(
+      fetch(hcUrl(q)).then(r => r.ok ? r.json() : null).catch(() => null),
       8000
     ),
   ]);
@@ -1265,8 +1270,21 @@ async function searchBooks(q) {
     });
   })();
 
-  // Merge: OL is base; borrow GB cover for coverless OL entries (and add GB cover as extra option);
-  // then append any GB-only titles not already in OL results.
+  const hcBooks = (() => {
+    const hits = hcResult.value?.hits;
+    if (!Array.isArray(hits)) return [];
+    return hits.flatMap(h => {
+      const d = h.document;
+      if (!d?.title) return [];
+      const author = (d.author_names || [])[0] || '';
+      if (isNonfiction(d.title, '', author)) return [];
+      const cover = d.image?.url || null;
+      return [{ title: d.title, author, thumb: cover, cover, covers: cover ? [cover] : [] }];
+    });
+  })();
+
+  // Merge: OL is base; borrow GB/HC covers for coverless OL entries;
+  // then append any GB-only or HC-only titles not already in OL results.
   // Title matching is fuzzy: "Mistborn: The Final Empire" matches "The Final Empire"
   // Substring match only when the shorter title is at least half the longer — prevents
   // "Dominion of Blades" from merging into "The Hobgoblin Riot: Dominion of Blades Book 2".
@@ -1278,20 +1296,26 @@ async function searchBooks(q) {
   };
   const merged = olBooks.map(b => {
     const gb = gbBooks.find(g => titlesMatch(g.title, b.title) && g.cover);
-    if (!b.cover) return gb ? { ...b, thumb: gb.thumb, cover: gb.cover, covers: [...b.covers, ...gb.covers] } : b;
-    // OL has a cover — add GB's as an extra option if different
-    const extra = gb?.cover && !b.covers.includes(gb.cover) ? [gb.cover] : [];
-    return extra.length ? { ...b, covers: [...b.covers, ...extra] } : b;
+    const hc = hcBooks.find(h => titlesMatch(h.title, b.title) && h.cover);
+    const extraCovers = [gb?.cover, hc?.cover].filter(c => c && !b.covers.includes(c));
+    if (!b.cover) {
+      const donor = gb || hc;
+      return donor ? { ...b, thumb: donor.thumb, cover: donor.cover, covers: [...b.covers, ...extraCovers] } : b;
+    }
+    return extraCovers.length ? { ...b, covers: [...b.covers, ...extraCovers] } : b;
   });
-  gbBooks.forEach(g => { if (!olBooks.some(b => titlesMatch(g.title, b.title))) merged.push(g); });
+  // Append GB-only and HC-only titles not already represented
+  const inMerged = t => merged.some(b => titlesMatch(b.title, t));
+  gbBooks.forEach(g => { if (!inMerged(g.title)) merged.push(g); });
+  hcBooks.forEach(h => { if (!inMerged(h.title)) merged.push(h); });
 
   if (merged.length) {
     cache[key] = merged;
     persistSearchResult(key, merged);
     return merged;
   }
-  // Distinguish: both APIs returned null (network failure) vs both returned empty (genuine no results)
-  return (olResult.value === null && gbResult.value === null) ? null : [];
+  // Distinguish: all APIs returned null (network failure) vs all returned empty (genuine no results)
+  return (olResult.value === null && gbResult.value === null && hcResult.value === null) ? null : [];
 }
 
 // ── Share card (canvas → PNG) ─────────────────────────────────────────────────
