@@ -2170,6 +2170,8 @@ function buildBookDetail() {
         e.stopPropagation();
         if (a.status === 'read' && !confirm(`Remove "${b.title}" from this square?`)) return;
         const listSt = tagList.scrollTop;
+        // Preserve read state on the book so re-assigning to a new square carries it over
+        if (a.status === 'read') { b.read = true; if (a.rating) b.rating = a.rating; savePool(); }
         clearSquareFlags(assignedAt); delete asgn[assignedAt]; saveAsgn();
         buildBookDetail();
         requestAnimationFrame(() => requestAnimationFrame(() => {
