@@ -2187,7 +2187,11 @@ function buildBookDetail() {
         ab.textContent = 'Assign';
         ab.onclick = (e) => {
           e.stopPropagation();
-          asgn[si] = { bookId: b.id, status: 'assigned', hm: false, rating: 0 };
+          // If book is currently assigned elsewhere, move it (carry over status/rating)
+          const prevIdx = assignedSquareOf(b.id);
+          const prev = prevIdx >= 0 ? asgn[prevIdx] : null;
+          if (prev) { clearSquareFlags(prevIdx); delete asgn[prevIdx]; }
+          asgn[si] = { bookId: b.id, status: prev?.status || 'assigned', hm: prev?.hm || false, rating: prev?.rating || 0 };
           Object.assign(asgn[si], carryReadIntoAssignment(b.id) || {});
           saveAsgn();
           const listSt = tagList.scrollTop;
