@@ -645,19 +645,30 @@ function proxyCover(u) {
 // Render a cover image into `container` with fallback handling.
 // opts.alt: alt text. opts.placeholder: 'emoji' (default) sets container.textContent = '📚';
 // 'div' appends a coverPh() element (used for grid squares).
+// opts.alts: optional array of backup cover URLs (e.g. a Google Books cover saved
+// alongside an OpenLibrary primary) tried in order if the primary fails to load —
+// these are pre-fetched URLs from search time, not a fresh API lookup, so a failure
+// costs one extra image request, not a re-run of the search/merge logic.
 function renderCoverInto(container, url, opts = {}) {
   const ph = opts.placeholder || 'emoji';
   const fallback = () => {
     if (ph === 'div') container.appendChild(coverPh());
     else container.textContent = '📚';
   };
-  if (!url) { fallback(); return null; }
-  const img = el('img');
-  img.src = proxyCover(url);
-  img.alt = opts.alt || '';
-  img.onerror = () => { img.remove(); fallback(); };
-  container.appendChild(img);
-  return img;
+  const seen = new Set();
+  const queue = [url, ...(opts.alts || [])].filter(u => u && !seen.has(u) && seen.add(u));
+  const tryNext = () => {
+    const next = queue.shift();
+    if (!next) { fallback(); return; }
+    const img = el('img');
+    img.src = proxyCover(next);
+    img.alt = opts.alt || '';
+    img.onerror = () => { img.remove(); tryNext(); };
+    container.appendChild(img);
+  };
+  if (!queue.length) { fallback(); return null; }
+  tryNext();
+  return container.querySelector('img');
 }
 function candidatesFor(idx) { return pool.filter(b => (b.qualifies||[]).includes(idx)); }
 // Clear sub/re-read flags when the square they reference is unassigned
@@ -757,7 +768,7 @@ function renderGrid() {
     div.onkeydown = e => { if (e.key==='Enter'||e.key===' '){e.preventDefault();openModal(i);} };
 
     const cover = el('div', 'sq-cover');
-    renderCoverInto(cover, book?.coverUrl, { alt: book?.title, placeholder: 'div' });
+    renderCoverInto(cover, book?.coverUrl, { alt: book?.title, placeholder: 'div', alts: book?.coverAlts });
     if (!book?.coverUrl && !a) {
       const hint = el('div', 'sq-cover-hint'); hint.textContent = '+ Add a book';
       cover.appendChild(hint);
@@ -938,7 +949,7 @@ function buildModal() {
 
     const coverWrap = el('div','modal-book-cover-wrap');
     const coverEl = el('div','modal-book-cover');
-    renderCoverInto(coverEl, book.coverUrl, { alt: book.title });
+    renderCoverInto(coverEl, book.coverUrl, { alt: book.title, alts: book.coverAlts });
     coverWrap.appendChild(coverEl);
     const ecLink = el('button','modal-edit-cover-link'); ecLink.textContent = 'Edit cover';
     ecLink.onclick = () => { closeModal(); openBookDetail(book.id, null, true); };
@@ -1042,7 +1053,7 @@ function buildModal() {
       const item = el('div', `cand-item${isUsed?' cand-used':''}`);
 
       const cv = el('div','cand-cover');
-      renderCoverInto(cv, b.coverUrl, { alt: b.title });
+      renderCoverInto(cv, b.coverUrl, { alt: b.title, alts: b.coverAlts });
       item.appendChild(cv);
 
       const ci = el('div','cand-info');
@@ -1867,14 +1878,22 @@ function buildAddSheet(sqIdx) {
   addBtn.onclick = () => {
     if (!pPending?.title) return;
     const qualifies = sqIdx === null ? [] : [sqIdx];
+    // Backup cover URLs from search time (e.g. a Google Books cover found
+    // alongside an OpenLibrary primary) — capped small, just enough for a
+    // render-time fallback if the primary host is down. Not re-fetched here,
+    // just carried over from pPending.covers which searchBooks() already built.
+    const coverAlts = (pPending.covers || [])
+      .filter(u => u && u !== pPending.coverUrl)
+      .slice(0, 2);
     // Upsert: if book already in pool, merge qualifies; otherwise add new
     let entry = pool.find(b => b.title.toLowerCase() === pPending.title.toLowerCase());
     if (entry) {
       entry.qualifies = [...new Set([...(entry.qualifies || []), ...qualifies])];
       if (pPending.coverUrl) entry.coverUrl = pPending.coverUrl;
+      if (coverAlts.length) entry.coverAlts = coverAlts;
       if (pPending.author && !entry.author) entry.author = pPending.author;
     } else {
-      entry = { id: `${Date.now()}_${Math.random().toString(36).slice(2)}`, title: pPending.title, author: pPending.author || '', coverUrl: pPending.coverUrl || null, qualifies };
+      entry = { id: `${Date.now()}_${Math.random().toString(36).slice(2)}`, title: pPending.title, author: pPending.author || '', coverUrl: pPending.coverUrl || null, coverAlts, qualifies };
       pool.push(entry);
     }
     savePool(); updateStats();
@@ -1951,7 +1970,7 @@ function buildBookDetail() {
   const hdr = el('div', 'bd-header');
   const coverWrap = el('div', 'modal-book-cover-wrap');
   const coverEl = el('div', 'bd-cover');
-  renderCoverInto(coverEl, b.coverUrl, { alt: b.title });
+  renderCoverInto(coverEl, b.coverUrl, { alt: b.title, alts: b.coverAlts });
   coverWrap.appendChild(coverEl);
   const ecLink = el('button', 'modal-edit-cover-link'); ecLink.textContent = 'Edit cover';
   ecLink.onclick = () => { coverEditSection.style.display = coverEditSection.style.display === 'none' ? 'block' : 'none'; };
@@ -2310,7 +2329,7 @@ function renderStatRow(sqIdx, modal) {
   const row = el('div','pool-book');
   const statusKey = a.status === 'read' ? 'read' : 'assigned';
   const cov = el('div', `pool-cover status-${statusKey}`);
-  renderCoverInto(cov, book.coverUrl, { alt: book.title });
+  renderCoverInto(cov, book.coverUrl, { alt: book.title, alts: book.coverAlts });
   row.appendChild(cov);
 
   const info = el('div','pool-info');
@@ -2463,7 +2482,7 @@ function buildLibrary() {
           : (b.read ? 'read' : 'unassigned');
         const row = el('div', 'pool-book');
         const cov = el('div', `pool-cover status-${status === 'planned' ? 'assigned' : status}`);
-        renderCoverInto(cov, b.coverUrl, { alt: b.title });
+        renderCoverInto(cov, b.coverUrl, { alt: b.title, alts: b.coverAlts });
         row.appendChild(cov);
         const info = el('div', 'pool-info');
         const bt = el('div', 'pool-book-title'); bt.textContent = b.title; info.appendChild(bt);
